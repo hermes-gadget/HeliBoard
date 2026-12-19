@@ -36,7 +36,9 @@ import helium314.keyboard.keyboard.internal.keyboard_parser.floris.KeyCode
 import helium314.keyboard.latin.AudioAndHapticFeedbackManager
 import helium314.keyboard.latin.dictionary.Dictionary
 import helium314.keyboard.latin.R
+import helium314.keyboard.keyboard.usesPhoneRow
 import helium314.keyboard.latin.common.ColorType
+import helium314.keyboard.latin.common.actionForeground
 import helium314.keyboard.latin.common.Colors
 import helium314.keyboard.latin.common.Constants
 import helium314.keyboard.latin.define.DebugFlags
@@ -92,6 +94,7 @@ class SuggestionStripView(context: Context, attrs: AttributeSet?, defStyle: Int)
         moreSuggestionsContainer = inflater.inflate(R.layout.more_suggestions, null)
 
         val colors = Settings.getValues().mColors
+        background = context.getDrawable(R.drawable.keyboard_background_lxx_base)?.mutate()
         colors.setBackground(this, ColorType.STRIP_BACKGROUND)
         repeat(SuggestedWords.MAX_SUGGESTIONS) {
             val word = TextView(context, null, R.attr.suggestionWordStyle)
@@ -115,10 +118,59 @@ class SuggestionStripView(context: Context, attrs: AttributeSet?, defStyle: Int)
     private val toolbar: ViewGroup = findViewById(R.id.toolbar)
     private val toolbarContainer: View = findViewById(R.id.toolbar_container)
     private val pinnedKeys: ViewGroup = findViewById(R.id.pinned_keys)
+    private val undoChip = TextView(context, null, R.attr.suggestionWordStyle).apply {
+        gravity = android.view.Gravity.CENTER
+        maxWidth = 112.dpToPx(resources)
+        minWidth = 48.dpToPx(resources)
+        val inset = 6.dpToPx(resources)
+        setPadding(inset, 0, inset, 0)
+        isSingleLine = true
+        ellipsize = TextUtils.TruncateAt.END
+        textSize = 15f
+        isVisible = false
+        pinnedKeys.addView(this, 0, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+    }
+    private val expireUndo = Runnable { clearUndo() }
+    private var deletionCaret: Int? = null
+
+    fun onSelectionChanged(start: Int, end: Int) {
+        // Some editors acknowledge the deletion after the button has appeared.
+        // An actual move away from that location still invalidates the action.
+        if (start != end || start != deletionCaret) clearUndo()
+    }
+
+    fun clearUndo() {
+        removeCallbacks(expireUndo)
+        deletionCaret = null
+        undoChip.isVisible = false
+        undoChip.text = null
+        undoChip.contentDescription = null
+        undoChip.setOnClickListener(null)
+    }
+
+    fun offerUndo(original: String, undo: Runnable) =
+        showUndo(original, context.getString(R.string.personal_restore_action, original), undo)
+
+    fun offerDeletionUndo(caret: Int, undo: Runnable) {
+        showUndo(context.getString(R.string.undo), context.getString(R.string.typing_undo_delete), undo)
+        deletionCaret = caret
+    }
+
+    private fun showUndo(label: String, description: String, undo: Runnable) {
+        clearUndo()
+        undoChip.text = context.getString(R.string.personal_restore_label, label)
+        undoChip.contentDescription = description
+        undoChip.setTextColor(Settings.getValues().mColors.get(ColorType.SUGGESTION_AUTO_CORRECT))
+        undoChip.setOnClickListener { clearUndo(); undo.run() }
+        undoChip.isVisible = true
+        setToolbarVisibility(false)
+        postDelayed(expireUndo, 5000L)
+    }
+
     private val suggestionsStrip: ViewGroup = findViewById(R.id.suggestions_strip)
     private val toolbarExpandKey = findViewById<ImageButton>(R.id.suggestions_strip_toolbar_key)
     private val incognitoIcon = KeyboardIconsSet.instance.getNewDrawable(ToolbarKey.INCOGNITO.name, context)
-    private val toolbarArrowIcon = KeyboardIconsSet.instance.getNewDrawable(KeyboardIconsSet.NAME_TOOLBAR_KEY, context)
+    private val toolsIcon = androidx.core.content.ContextCompat.getDrawable(context, R.drawable.ic_personal_tools)
     private val defaultToolbarBackground: Drawable = toolbarExpandKey.background
     private val enabledToolKeyBackground = GradientDrawable()
     private var direction = 1 // 1 if LTR, -1 if RTL
@@ -138,7 +190,6 @@ class SuggestionStripView(context: Context, attrs: AttributeSet?, defStyle: Int)
         toolbarExpandKey.layoutParams.height = toolbarHeight
         toolbarExpandKey.layoutParams.width = toolbarHeight // we want it square
         colors.setBackground(toolbarExpandKey, ColorType.STRIP_BACKGROUND) // necessary because background is re-used for defaultToolbarBackground
-        colors.setColor(toolbarExpandKey, ColorType.TOOL_BAR_EXPAND_KEY)
         colors.setColor(toolbarExpandKey.background, ColorType.TOOL_BAR_EXPAND_KEY_BACKGROUND)
 
         // background indicator for pinned keys
@@ -226,6 +277,7 @@ class SuggestionStripView(context: Context, attrs: AttributeSet?, defStyle: Int)
     }
 
     fun setToolbarVisibility(toolbarVisible: Boolean) {
+        if (toolbarVisible) return
         pinnedKeys.isVisible = !toolbarVisible
         suggestionsStrip.isVisible = !toolbarVisible
         toolbarContainer.isVisible = toolbarVisible
@@ -302,6 +354,7 @@ class SuggestionStripView(context: Context, attrs: AttributeSet?, defStyle: Int)
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        clearUndo()
         dismissMoreSuggestionsPanel()
     }
 
@@ -334,7 +387,7 @@ class SuggestionStripView(context: Context, attrs: AttributeSet?, defStyle: Int)
         }
         AudioAndHapticFeedbackManager.getInstance().performHapticAndAudioFeedback(KeyCode.NOT_SPECIFIED, this, HapticEvent.KEY_PRESS)
         if (view === toolbarExpandKey) {
-            setToolbarVisibility(toolbarContainer.visibility != VISIBLE)
+            return
         }
 
         // tag for word views is set in SuggestionStripLayoutHelper (setupWordViewsTextAndColor, layoutPunctuationSuggestions)
@@ -473,7 +526,7 @@ class SuggestionStripView(context: Context, attrs: AttributeSet?, defStyle: Int)
         suggestionsStrip.isVisible = true
 
         // Show the toolbar if no suggestions are left and the "Auto show toolbar" setting is enabled
-        if (this.suggestedWords.isEmpty() && Settings.getValues().mAutoShowToolbar) {
+        if (!isPhoneRow && this.suggestedWords.isEmpty() && Settings.getValues().mAutoShowToolbar) {
             setToolbarVisibility(true)
         }
     }
@@ -501,8 +554,12 @@ class SuggestionStripView(context: Context, attrs: AttributeSet?, defStyle: Int)
     fun updateVoiceKey() {
         val show = Settings.getValues().mShowsVoiceInputKey
         toolbar.findViewWithTag<View>(ToolbarKey.VOICE)?.isVisible = show
-        pinnedKeys.findViewWithTag<View>(ToolbarKey.VOICE)?.isVisible = show
+        val id = helium314.keyboard.keyboard.KeyboardSwitcher.getInstance().keyboard?.mId
+        pinnedKeys.findViewWithTag<View>(ToolbarKey.VOICE)?.isVisible = show && id?.usesPhoneRow(context) != true
     }
+
+    private val isPhoneRow: Boolean
+        get() = KeyboardSwitcher.getInstance().keyboard?.mId?.usesPhoneRow(context) == true
 
     private fun updateKeys() {
         updateVoiceKey()
@@ -513,11 +570,19 @@ class SuggestionStripView(context: Context, attrs: AttributeSet?, defStyle: Int)
             toolbarExpandKey.setImageDrawable(incognitoIcon)
             toolbarExpandKey.isVisible = true
         } else {
-            toolbarExpandKey.setImageDrawable(toolbarArrowIcon)
+            toolbarExpandKey.setImageDrawable(toolsIcon)
             toolbarExpandKey.isVisible = toolbarIsExpandable
         }
 
+        // The normal and private icons replace the drawable inflated from XML.
+        val colours = settingsValues.mColors
+        toolbarExpandKey.setColorFilter(actionForeground(colours.get(ColorType.TOOL_BAR_EXPAND_KEY_BACKGROUND),
+            colours.get(ColorType.TOOL_BAR_EXPAND_KEY)))
+        toolbarExpandKey.contentDescription = context.getString(if (settingsValues.mIncognitoModeEnabled)
+            R.string.typing_private_tools else R.string.typing_tools)
         toolbarExpandKey.setOnClickListener(if (!toolbarIsExpandable) null else this)
+        toolbarExpandKey.isVisible = false
+        toolbarContainer.isVisible = false
         pinnedKeys.visibility = suggestionsStrip.visibility
         isExternalSuggestionVisible = false
     }

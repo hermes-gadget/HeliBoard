@@ -32,11 +32,6 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout="@layout/emoji_palettes_view" />
-        <ViewStub
-            android:id="@+id/clipboard_history"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout="@layout/clipboard_history_view" />
 
         <ImageButton
             android:id="@+id/btn_stop_one_handed_mode"
@@ -64,17 +59,12 @@
             android:padding="8dp"
             android:scaleType="fitCenter"
             style="?attr/suggestionWordStyle" />
-
-        <ImageView
-            android:id="@+id/backgroundGatheringIndicator"
-            android:visibility="visible"
-            android:layout_width="16dp"
-            android:layout_height="16dp"
-            android:src="@drawable/btn_keyboard_key_action_normal_lxx_base"
-            android:tint="#a00000"
-            android:layout_gravity="top"
-            />
     </helium314.keyboard.latin.KeyboardWrapperView>
+    <helium314.keyboard.keyboard.PhoneTypingRow
+        android:id="@+id/phone_typing_row"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:visibility="gone" />
     <LinearLayout
         android:id="@+id/float_handle_container"
         android:orientation="horizontal"
@@ -83,12 +73,14 @@
         android:layout_height="wrap_content">
         <ImageView
             android:id="@+id/resize_handle"
+            android:contentDescription="@string/typing_resize_keyboard"
             android:layout_weight="1"
             android:layout_width="wrap_content"
             android:layout_height="@dimen/config_floating_handle_height"
             android:src="@drawable/ic_arrow_horizontal"/>
         <ImageView
             android:id="@+id/drag_handle"
+            android:contentDescription="@string/typing_drag_keyboard"
             android:layout_weight="1"
             android:layout_width="wrap_content"
             android:layout_height="@dimen/config_floating_handle_height"

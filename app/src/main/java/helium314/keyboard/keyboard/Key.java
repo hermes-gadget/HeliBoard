@@ -1107,9 +1107,15 @@ public class Key implements Comparable<Key> {
                 mLabel = new StringBuilder().appendCodePoint(code).toString();
             } else {
                 label = KeySpecParser.getLabel(keySpec);
-                mLabel = needsToUpcase
+                String displayLabel = needsToUpcase
                         ? StringUtils.toTitleCaseOfKeyLabel(label, localeForUpcasing)
                         : label;
+                // iPhone keycaps show capital letters regardless of the shift state used for output.
+                if (displayLabel != null && displayLabel.length() == 1 && params.mId.getElement().isAlphabet()
+                        && Character.isLowerCase(displayLabel.charAt(0))) {
+                    displayLabel = displayLabel.toUpperCase(localeForUpcasing);
+                }
+                mLabel = displayLabel;
             }
 
             // popupKeys
@@ -1198,7 +1204,7 @@ public class Key implements Comparable<Key> {
             case KeyCode.SHIFT, Constants.CODE_ENTER, KeyCode.SHIFT_ENTER, KeyCode.ALPHA, Constants.CODE_SPACE, KeyCode.NUMPAD,
                     KeyCode.DPAD, KeyCode.SYMBOL, KeyCode.SYMBOL_ALPHA, KeyCode.LANGUAGE_SWITCH, KeyCode.EMOJI, KeyCode.CLIPBOARD,
                     KeyCode.MOVE_START_OF_LINE, KeyCode.MOVE_END_OF_LINE, KeyCode.MOVE_START_OF_PAGE, KeyCode.MOVE_END_OF_PAGE,
-                    KeyCode.EMOJI_SEARCH:
+                    KeyCode.EMOJI_SEARCH, KeyCode.GIF_SEARCH:
                 actionFlags |= ACTION_FLAGS_NO_KEY_PREVIEW; // no preview even if icon!
             }
             if (mCode == KeyCode.SETTINGS || mCode == KeyCode.LANGUAGE_SWITCH)

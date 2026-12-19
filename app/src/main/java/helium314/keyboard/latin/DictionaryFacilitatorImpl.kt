@@ -26,6 +26,7 @@ import helium314.keyboard.latin.dictionary.DictionaryStats
 import helium314.keyboard.latin.dictionary.ExpandableBinaryDictionary
 import helium314.keyboard.latin.dictionary.UserBinaryDictionary
 import helium314.keyboard.latin.permissions.PermissionsUtil
+import helium314.keyboard.latin.dictionary.history.UserHistoryDictUtils
 import helium314.keyboard.latin.dictionary.history.UserHistoryDictionary
 import helium314.keyboard.latin.settings.Settings
 import helium314.keyboard.latin.settings.SettingsValuesForSuggestion
@@ -33,10 +34,7 @@ import helium314.keyboard.latin.suggestions.SuggestedWords
 import helium314.keyboard.latin.suggestions.SuggestedWordInfo
 import helium314.keyboard.latin.suggestions.SuggestionResults
 import helium314.keyboard.latin.utils.Log
-import helium314.keyboard.latin.utils.SubtypeSettings
-import helium314.keyboard.latin.utils.getSecondaryLocales
-import helium314.keyboard.latin.utils.locale
-import helium314.keyboard.latin.utils.prefs
+import helium314.keyboard.latin.utils.typingLanguages
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -81,6 +79,7 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
     private val unlearnDuration = 25.seconds
 
     private val scope = CoroutineScope(Dispatchers.Default)
+    @Volatile private var englishNextWords: EnglishNextWords? = null
 
     // judging by usage before adding multilingual typing, this should check primary group locale only
     override fun isForLocale(locale: Locale?): Boolean {
@@ -114,7 +113,7 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
                 && apps == dictGroup.hasDict(Dictionary.TYPE_APPS)
                 && personalization == dictGroup.hasDict(Dictionary.TYPE_USER_HISTORY)
                 && locales.size == dictionaryGroups.size
-                && locales.none { findDictionaryGroupWithLocale(dictionaryGroups, it) == null }
+                && locales.indices.all { locales[it] == dictionaryGroups[it].locale }
     }
 
     // -------------- managing (loading & closing) dictionaries ------------
@@ -228,7 +227,6 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
         mLatchForWaitingLoadingMainDictionaries = latchForWaitingLoadingMainDictionary
         scope.launch {
             try {
-                val useEmojiDict = Settings.getValues().mSuggestEmojis
                 val dictGroupsWithNewMainDict = locales.mapNotNull {
                     val dictionaryGroup = findDictionaryGroupWithLocale(dictionaryGroups, it)
                     if (dictionaryGroup == null) {
@@ -236,7 +234,7 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
                         return@mapNotNull null // This should never happen
                     }
                     if (dictionaryGroup.getDict(Dictionary.TYPE_MAIN)?.isInitialized == true) null
-                    else dictionaryGroup to DictionaryFactory.createMainDictionaryCollection(context, it, useEmojiDict)
+                    else dictionaryGroup to DictionaryFactory.createMainDictionaryCollection(context, it)
                 }
                 synchronized(this) {
                     dictGroupsWithNewMainDict.forEach { (dictGroup, mainDict) ->
@@ -244,6 +242,9 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
                     }
                 }
 
+                if (englishNextWords == null && locales.any { it.language == "en" }) {
+                    englishNextWords = EnglishNextWords.load(context.assets)
+                }
                 listener?.onUpdateMainDictionaryAvailability(hasAtLeastOneInitializedMainDictionary())
                 latchForWaitingLoadingMainDictionary.countDown()
             } catch (e: Throwable) {
@@ -300,7 +301,11 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
             addToPersonalDictionaryIfInvalidButInHistory(suggestion)
         }
 
-        var ngramContextForCurrentWord = ngramContext
+        // Do not accidentally save a protected token as context for the next word.
+        var ngramContextForCurrentWord = if (ngramContext.extractPrevWordsContextArray().any {
+                EnglishSpelling.isLiteral(it, null, 0) ||
+                    (currentLocale.language == "en" && EnglishSpelling.isCommonMisspelling(it))
+            }) NgramContext.EMPTY_PREV_WORDS_INFO else ngramContext
         for (i in words.indices) {
             val currentWord = words[i]
             val wasCurrentWordAutoCapitalized = (i == 0) && wasAutoCapitalized
@@ -406,6 +411,7 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
         // We don't add words with 0-frequency (assuming they would be profanity etc.).
         val isValid = mainFreq > 0
 
+        val generation = UserHistoryDictUtils.generation
         var addJob: Job? = null
         addJob = scope.launch(Dispatchers.IO) {
             delay(unlearnDuration)
@@ -413,12 +419,13 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
                 if (wordsWaitingForHistory[word] == addJob)
                     wordsWaitingForHistory.remove(word)
             }
-            // remove manually entered blacklisted words from blacklist for likely matching languages
-            dictionaryGroups.filter { it.confidence == dictionaryGroup.confidence }.forEach {
-                it.removeFromBlacklist(word)
+            UserHistoryDictUtils.recordIfCurrent(generation) {
+                // remove manually entered blacklisted words from blacklist for likely matching languages
+                dictionaryGroups.filter { it.confidence == dictionaryGroup.confidence }.forEach {
+                    it.removeFromBlacklist(word)
+                }
+                UserHistoryDictionary.addToDictionary(userHistoryDictionary, ngramContext, wordToUse, isValid, timeStampInSeconds)
             }
-
-            UserHistoryDictionary.addToDictionary(userHistoryDictionary, ngramContext, wordToUse, isValid, timeStampInSeconds)
         }
         // we use the original word, because that's the one that is "unlearned" when the user corrects the word
         synchronized(wordsWaitingForHistory) { wordsWaitingForHistory[word] = addJob }
@@ -499,6 +506,17 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
     }
 
     // TODO: Revise the way to fusion suggestion results.
+    override fun getContextPredictions(context: NgramContext): List<SuggestedWordInfo> {
+        val table = englishNextWords ?: return emptyList()
+        val group = currentlyPreferredDictionaryGroup
+        if (group.locale.language != "en") return emptyList()
+        val main = group.getDict(Dictionary.TYPE_MAIN) ?: return emptyList()
+        return table.suggest(context).filterNot { isBlacklisted(it) }.map {
+            SuggestedWordInfo(it, "", 0, SuggestedWordInfo.KIND_PREDICTION, main,
+                SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE)
+        }
+    }
+
     override fun getSuggestionResults(
         composedData: ComposedData, ngramContext: NgramContext, keyboard: Keyboard,
         settingsValuesForSuggestion: SettingsValuesForSuggestion, sessionId: Int, inputStyle: InputStyle
@@ -527,9 +545,26 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
             suggestionResults.addAll(it)
         }
 
+        if (inputStyle == InputStyle.TYPING && !composedData.mIsBatchMode
+            && currentLocale.language == "en") {
+            addSpellingCorrection(composedData.mTypedWord, suggestionResults)
+        }
         includeAtLeastTwoWordSuggestions(suggestionResults, suggestionsArray, composedData.mTypedWord)
 
         return suggestionResults
+    }
+
+    private fun addSpellingCorrection(typed: String, results: SuggestionResults) {
+        if (results.any { it.isExactMatch || it.kind == SuggestedWordInfo.KIND_SHORTCUT }) return
+        val safe = results.filter { it.isAppropriateForAutoCorrection && !it.isPossiblyOffensive
+                && it.sourceDict.mDictType == Dictionary.TYPE_MAIN }
+        val fix = EnglishSpelling.correction(typed, safe.map { it.word }) ?: return
+        if (isBlacklisted(fix) || isValidSpellingWord(typed) || isValidSpellingWord(typed.lowercase())) return
+        val main = currentlyPreferredDictionaryGroup.getDict(Dictionary.TYPE_MAIN) ?: return
+        if (!fix.split(' ').all { main.isValidWord(it) }) return
+        // Keep the normal field, casing, undo and user auto-correction checks in Suggest.
+        results.add(SuggestedWordInfo(fix, "", 1_100_000, SuggestedWordInfo.KIND_WHITELIST,
+            main, SuggestedWordInfo.NOT_AN_INDEX, SuggestedWordInfo.NOT_A_CONFIDENCE))
     }
 
     private fun getSuggestions(
@@ -646,21 +681,7 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
         }
 
         private fun getUsedLocales(mainLocale: Locale, context: Context): Collection<Locale> {
-            val locales = hashSetOf(mainLocale)
-            // adding secondary locales is a bit tricky since they depend on the subtype
-            // but usually this is called with the selected subtype locale
-            val selectedSubtype = SubtypeSettings.getSelectedSubtype(context.prefs())
-            if (selectedSubtype.locale() == mainLocale) {
-                locales.addAll(getSecondaryLocales(selectedSubtype.extraValue))
-            } else {
-                // probably we're called from the spell checker when using a different app as keyboard
-                // so best bet is adding all secondary locales for matching main locale
-                SubtypeSettings.getEnabledSubtypes(false).forEach {
-                    if (it.locale() == mainLocale)
-                        locales.addAll(getSecondaryLocales(it.extraValue))
-                }
-            }
-            return locales
+            return listOf(mainLocale) + typingLanguages(mainLocale, context)
         }
 
         /** Include at least two non-emoji, non-typed word results if possible, so that the first two shown suggestions can be non-emoji */
